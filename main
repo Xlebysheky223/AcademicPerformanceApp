@@ -1,0 +1,326 @@
+using System.Diagnostics;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+
+namespace AcademicPerformanceApp;
+
+public record Student(string Name, string Group);
+public record Grade(string StudentName, string Subject, int Score);
+
+class Program
+{
+    private static readonly List<Student> _students = new()
+    {
+        new("Вишневський Д.Д.", "3ПІ-24б"),
+        new("Коваленко О.М.", "3ПІ-24б"),
+        new("Мельник І.В.", "3ПІ-24б"),
+        new("Бондаренко А.С.", "3ПІ-24б"),
+        new("Ткаченко М.Р.", "3ПІ-24б"), // Граничний випадок: немає жодної оцінки
+        new("Шевченко К.П.", "3ПІ-24а"),
+        new("Кравчук В.О.", "3ПІ-24а"),
+        new("Олійник С.Т.", "3ПІ-24а"),
+        new("Поліщук Н.І.", "3ПІ-24а"),
+    };
+
+    private static List<Grade> _grades = new();
+
+    private static readonly JsonSerializerOptions _jsonOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    static async Task Main()
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.InputEncoding = System.Text.Encoding.UTF8;
+
+        bool isRunning = true;
+        while (isRunning)
+        {
+            Console.WriteLine("\n=== Зведена відомість успішності ===");
+            Console.WriteLine("0. Вихід");
+            Console.WriteLine("1. Завантажити оцінки (одночасно — Task.WhenAll)");
+            Console.WriteLine("2. Завантажити оцінки (послідовно)");
+            Console.WriteLine("3. Рейтинг студентів");
+            Console.WriteLine("4. Середній бал з кожного предмета в кожній групі");
+            Console.WriteLine("5. Боржники (оцінка < 60)");
+            Console.WriteLine("6. Студенти групи з середнім балом не нижче порогу");
+            Console.WriteLine("7. Зберегти рейтинг у JSON-файл");
+
+            int choice = ReadInt("Ваш вибір: ", 0, 7);
+            isRunning = choice switch
+            {
+                1 => await HandleLoadAsync(parallel: true),
+                2 => await HandleLoadAsync(parallel: false),
+                3 => HandleRating(),
+                4 => HandleGroupSubjectAverage(),
+                5 => HandleDebtors(),
+                6 => HandleGroupThreshold(),
+                7 => await HandleSaveJsonAsync(),
+                0 => false,
+                _ => true
+            };
+        }
+
+        Console.WriteLine("Роботу завершено.");
+    }
+
+    // === Асинхронні джерела кафедр ===
+    static async Task<List<Grade>> LoadMathGradesAsync()
+    {
+        await Task.Delay(1800);
+        return new List<Grade>
+        {
+            new("Вишневський Д.Д.", "Вища математика", 95),
+            new("Коваленко О.М.", "Вища математика", 82),
+            new("Мельник І.В.", "Вища математика", 54),
+            new("Бондаренко А.С.", "Вища математика", 76),
+            new("Шевченко К.П.", "Вища математика", 91),
+            new("Кравчук В.О.", "Вища математика", 68),
+            new("Олійник С.Т.", "Вища математика", 88),
+        };
+    }
+
+    static async Task<List<Grade>> LoadProgrammingGradesAsync()
+    {
+        await Task.Delay(1400);
+        return new List<Grade>
+        {
+            new("Вишневський Д.Д.", "Програмування", 98),
+            new("Коваленко О.М.", "Програмування", 90),
+            new("Мельник І.В.", "Програмування", 71),
+            new("Бондаренко А.С.", "Програмування", 85),
+            new("Шевченко К.П.", "Програмування", 94),
+            new("Кравчук В.О.", "Програмування", 52),
+            new("Олійник С.Т.", "Програмування", 79),
+            new("Поліщук Н.І.", "Програмування", 84),
+        };
+    }
+
+    static async Task<List<Grade>> LoadEnglishGradesAsync()
+    {
+        await Task.Delay(1000);
+        return new List<Grade>
+        {
+            new("Вишневський Д.Д.", "Англійська мова", 92),
+            new("Коваленко О.М.", "Англійська мова", 87),
+            new("Мельник І.В.", "Англійська мова", 65),
+            new("Шевченко К.П.", "Англійська мова", 89),
+            new("Кравчук В.О.", "Англійська мова", 74),
+            new("Олійник С.Т.", "Англійська мова", 81),
+            new("Поліщук Н.І.", "Англійська мова", 58),
+        };
+    }
+
+    static async Task<bool> HandleLoadAsync(bool parallel)
+    {
+        Console.WriteLine(parallel ? "Одночасне завантаження з 3 кафедр..." : "Послідовне завантаження з 3 кафедр...");
+        var sw = Stopwatch.StartNew();
+
+        List<Grade>[] results;
+        if (parallel)
+        {
+            results = await Task.WhenAll(
+                LoadMathGradesAsync(),
+                LoadProgrammingGradesAsync(),
+                LoadEnglishGradesAsync());
+        }
+        else
+        {
+            results = new[]
+            {
+                await LoadMathGradesAsync(),
+                await LoadProgrammingGradesAsync(),
+                await LoadEnglishGradesAsync()
+            };
+        }
+
+        sw.Stop();
+        _grades = results.SelectMany(g => g).ToList();
+        Console.WriteLine($"Завантажено оцінок: {_grades.Count}. Витрачений час: {sw.ElapsedMilliseconds} мс.");
+        return true;
+    }
+
+    static bool HandleRating()
+    {
+        if (!EnsureGradesLoaded()) return true;
+
+        var rating = _students
+            .GroupJoin(
+                _grades,
+                s => s.Name,
+                g => g.StudentName,
+                (student, grades) => new
+                {
+                    student.Name,
+                    student.Group,
+                    HasGrades = grades.Any(),
+                    Average = grades.Any() ? grades.Average(g => g.Score) : -1.0,
+                    GradesCount = grades.Count()
+                })
+            .OrderByDescending(x => x.Average)
+            .ThenBy(x => x.Name)
+            .ToList();
+
+        Console.WriteLine("\n--- Рейтинг студентів ---");
+        int place = 1;
+        foreach (var item in rating)
+        {
+            string scoreText = item.HasGrades
+                ? $"{item.Average:F2} (предметів: {item.GradesCount})"
+                : "немає оцінок";
+            Console.WriteLine($"{place++}. {item.Name} [{item.Group}] — {scoreText}");
+        }
+        return true;
+    }
+
+    static bool HandleGroupSubjectAverage()
+    {
+        if (!EnsureGradesLoaded()) return true;
+
+        // Query-синтаксис із join та групуванням за групою і предметом
+        var stats =
+            from g in _grades
+            join s in _students on g.StudentName equals s.Name
+            group g by new { s.Group, g.Subject } into grp
+            orderby grp.Key.Group, grp.Key.Subject
+            select new
+            {
+                grp.Key.Group,
+                grp.Key.Subject,
+                AvgScore = grp.Average(x => x.Score),
+                Count = grp.Count()
+            };
+
+        Console.WriteLine("\n--- Середній бал за предметами в групах ---");
+        foreach (var row in stats)
+        {
+            Console.WriteLine($"Група {row.Group} | {row.Subject}: {row.AvgScore:F2} (оцінок: {row.Count})");
+        }
+        return true;
+    }
+
+    static bool HandleDebtors()
+    {
+        if (!EnsureGradesLoaded()) return true;
+
+        var debtors = _students
+            .Select(s => new
+            {
+                s.Name,
+                s.Group,
+                FailedSubjects = _grades
+                    .Where(g => g.StudentName == s.Name && g.Score < 60)
+                    .Select(g => $"{g.Subject} ({g.Score})")
+                    .ToList()
+            })
+            .Where(x => x.FailedSubjects.Any())
+            .OrderBy(x => x.Name)
+            .ToList();
+
+        if (!debtors.Any())
+        {
+            Console.WriteLine("Боржників не виявлено.");
+            return true;
+        }
+
+        Console.WriteLine("\n--- Список боржників ---");
+        foreach (var d in debtors)
+        {
+            Console.WriteLine($"• {d.Name} [{d.Group}]: {string.Join(", ", d.FailedSubjects)}");
+        }
+        return true;
+    }
+
+    static bool HandleGroupThreshold()
+    {
+        if (!EnsureGradesLoaded()) return true;
+
+        Console.Write("Введіть назву групи (наприклад, 3ПІ-24б): ");
+        string group = (Console.ReadLine() ?? string.Empty).Trim();
+
+        var groupStudents = _students
+            .Where(s => s.Group.Equals(group, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (!groupStudents.Any())
+        {
+            Console.WriteLine("Групу не знайдено.");
+            return true;
+        }
+
+        int threshold = ReadInt("Введіть мінімальний поріг середнього балу (0–100): ", 0, 100);
+
+        var filtered = groupStudents
+            .Select(s => new
+            {
+                s.Name,
+                Grades = _grades.Where(g => g.StudentName == s.Name).ToList()
+            })
+            .Where(x => x.Grades.Any() && x.Grades.Average(g => g.Score) >= threshold)
+            .OrderByDescending(x => x.Grades.Average(g => g.Score))
+            .ToList();
+
+        if (!filtered.Any())
+        {
+            Console.WriteLine($"У групі {group} немає студентів із середнім балом >= {threshold}.");
+            return true;
+        }
+
+        Console.WriteLine($"\n--- Студенти групи {group} з середнім балом >= {threshold} ---");
+        foreach (var st in filtered)
+        {
+            Console.WriteLine($"• {st.Name}: {st.Grades.Average(g => g.Score):F2}");
+        }
+        return true;
+    }
+
+    static async Task<bool> HandleSaveJsonAsync()
+    {
+        if (!EnsureGradesLoaded()) return true;
+
+        var report = _students
+            .GroupJoin(
+                _grades,
+                s => s.Name,
+                g => g.StudentName,
+                (s, grades) => new
+                {
+                    Student = s.Name,
+                    s.Group,
+                    AverageScore = grades.Any() ? (object)Math.Round(grades.Average(g => g.Score), 2) : "немає оцінок"
+                })
+            .ToList();
+
+        try
+        {
+            string json = JsonSerializer.Serialize(report, _jsonOptions);
+            await File.WriteAllTextAsync("rating_report.json", json);
+            Console.WriteLine("Звіт успішно збережено у файл rating_report.json");
+        }
+        catch (IOException ex)
+        {
+            Console.WriteLine($"Помилка запису файлу: {ex.Message}");
+        }
+
+        return true;
+    }
+
+    static bool EnsureGradesLoaded()
+    {
+        if (_grades.Count > 0) return true;
+        Console.WriteLine("Дані ще не завантажено. Спочатку виконайте пункт 1 або 2.");
+        return false;
+    }
+
+    static int ReadInt(string prompt, int min, int max)
+    {
+        while (true)
+        {
+            Console.Write(prompt);
+            if (int.TryParse(Console.ReadLine(), out int val) && val >= min && val <= max) return val;
+            Console.WriteLine($"Введіть ціле число від {min} до {max}.");
+        }
+    }
+}
